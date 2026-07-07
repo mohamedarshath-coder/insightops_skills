@@ -6,7 +6,7 @@ renamed as (
     select
         order_id,
         customer_id,
-        lower(status)                                           as status,
+        lower(status)                                           as order_status,
         total_amount,
         coalesce(discount_amount, 0)                           as discount_amount,
         total_amount - coalesce(discount_amount, 0)            as net_amount,
