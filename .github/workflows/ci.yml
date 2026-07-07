@@ -143,8 +143,11 @@ jobs:
       - name: Find changed dbt models
         id: models
         run: |
+          # '+' suffix: also run each changed model's downstream dependents so
+          # an upstream change that breaks a consumer fails CI (InsightOps
+          # relies on this to see the real failure)
           MODELS=$(git diff --name-only origin/main...HEAD -- 'dbt/models/**/*.sql' \
-            | sed 's|.*/||; s|\.sql$||' \
+            | sed 's|.*/||; s|\.sql$|+|' \
             | sort -u | tr '\n' ' ' | xargs)
           echo "dbt_select=${MODELS}" >> $GITHUB_OUTPUT
           echo "Changed models: ${MODELS:-'(none — will run all)'}"
