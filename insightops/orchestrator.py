@@ -152,22 +152,30 @@ def _open_fix_pr(
         f"Fixes: {', '.join(f'{x.model_path} ({x.strategy})' for x in fixes)}\n"
         f"Severity: {severity} ({priority})"
     )
-    # Try the P1/P2 scheme first; fall back for instances without those
-    # priority names, then without priority at all.
-    for prio in (priority, "Highest" if priority == "P1" else "High", None):
+    # Jira instances vary: some lack a "Bug" type or P1/P2 priorities or a
+    # due-date field on the create screen — fall back progressively.
+    attempts = [
+        ("Bug", priority, due_date),
+        ("Task", priority, due_date),
+        ("Task", None, due_date),
+        ("Task", None, None),
+    ]
+    for issue_type, prio, due in attempts:
         try:
             jira_key = JiraClient().create_issue(
                 summary=f"[InsightOps] Pipeline failure auto-healed (run {run_id})",
                 description=description,
                 project=JIRA_PROJECT_KEY,
-                issue_type="Bug",
+                issue_type=issue_type,
                 priority=prio,
                 labels=["insightops", "auto-generated"],
-                due_date=due_date,
+                due_date=due,
             )
             break
         except Exception as exc:  # noqa: BLE001
-            logger.warning(f"Jira issue creation failed (priority={prio}): {exc}")
+            logger.warning(
+                f"Jira issue creation failed (type={issue_type}, priority={prio}): {exc}"
+            )
 
     branch = f"insightops-fix-{run_id}-{int(time.time())}"
     _git(["checkout", "-b", branch], repo_root)
