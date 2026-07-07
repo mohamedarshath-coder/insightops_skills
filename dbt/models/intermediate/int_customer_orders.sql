@@ -28,7 +28,7 @@ joined as (
         c.email,
         c.full_name,
         c.country,
-        o.status,
+        o.order_status as status,
         o.net_amount,
         oa.item_count,
         oa.order_gross_profit,
