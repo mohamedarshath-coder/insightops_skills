@@ -1,0 +1,39 @@
+# Credentials — NEVER commit
+.env
+*.pem
+*.key
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# DBT
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Databricks
+.databricks/
+"$HOME/"
+
+# Script outputs — may contain real customer data
+output/

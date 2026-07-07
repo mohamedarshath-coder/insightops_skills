@@ -1,0 +1,24 @@
+name: DBT — Production Run
+
+# Triggered by deploy_prod.yml; can also run standalone
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      dbt_select:
+        description: Model selector (blank = all)
+        required: false
+        type: string
+
+jobs:
+  dbt-prod:
+    name: DBT Run + Test (Production)
+    uses: ./.github/workflows/reusable_dbt.yml
+    with:
+      target: prod
+      dbt_select: ${{ github.event.inputs.dbt_select || '' }}
+      run_freshness: true
+    secrets:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT_PROD }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER_PROD }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD_PROD }}

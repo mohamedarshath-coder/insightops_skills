@@ -1,0 +1,85 @@
+name: DBT Docs — Generate & Publish
+
+on:
+  workflow_dispatch:  # manual only — GitHub Pages requires public repo or paid plan
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  generate-docs:
+    name: Generate DBT Docs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: pip install dbt-core==1.8.7 dbt-snowflake==1.8.4
+
+      - name: Cache dbt packages
+        uses: actions/cache@v4
+        with:
+          path: dbt/dbt_packages
+          key: dbt-packages-${{ hashFiles('dbt/packages.yml') }}
+
+      - name: Write profiles.yml
+        env:
+          SF_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SF_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SF_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << EOF
+          analytics:
+            target: staging
+            outputs:
+              staging:
+                type: snowflake
+                account: "${SF_ACCOUNT}"
+                user: "${SF_USER}"
+                password: "${SF_PASSWORD}"
+                role: TRANSFORMER
+                database: ANALYTICS
+                warehouse: TRANSFORM_WH
+                schema: DBT_STAGING
+                threads: 4
+          EOF
+
+      - name: dbt deps
+        run: cd dbt && dbt deps --profiles-dir ~/.dbt
+
+      - name: dbt docs generate
+        run: cd dbt && dbt docs generate --profiles-dir ~/.dbt --target staging
+
+      - name: Prepare GitHub Pages site
+        run: |
+          mkdir -p _site
+          cp dbt/target/manifest.json _site/
+          cp dbt/target/catalog.json  _site/ 2>/dev/null || true
+          cp dbt/target/index.html    _site/
+          # graph.gpickle was removed in dbt 1.6+; manifest.json is the authoritative artifact
+          echo "DBT docs site" > _site/README.md
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

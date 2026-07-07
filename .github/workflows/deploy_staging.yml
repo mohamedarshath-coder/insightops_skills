@@ -1,0 +1,137 @@
+name: Deploy — Staging
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false   # never cancel an in-flight deploy
+
+jobs:
+  # ── Gate: only deploy if CI passed ───────────────────────────────────────────
+  check-ci:
+    name: Wait for CI
+    runs-on: ubuntu-latest
+    steps:
+      - name: CI gate passed (enforced by branch protection)
+        run: echo "Branch protection ensures CI passed before this runs"
+
+  # ── DBT Staging ───────────────────────────────────────────────────────────────
+  dbt-staging:
+    name: DBT Deploy (Staging)
+    needs: check-ci
+    uses: ./.github/workflows/reusable_dbt.yml
+    with:
+      target: staging
+      run_freshness: true
+    secrets:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+  # ── Databricks Staging ────────────────────────────────────────────────────────
+  databricks-staging:
+    name: Databricks Deploy (Staging)
+    needs: check-ci
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Databricks CLI
+        run: pip install databricks-cli
+
+      - name: Configure Databricks CLI
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: |
+          databricks configure --token << EOF
+          $DATABRICKS_HOST
+          $DATABRICKS_TOKEN
+          EOF
+
+      - name: Sync notebooks to Databricks Repos
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+          REPO_PATH: ${{ secrets.DATABRICKS_REPO_PATH }}
+          GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pip install databricks-sdk --quiet
+          python3 - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+          w = WorkspaceClient(
+              host=os.environ["DATABRICKS_HOST"],
+              token=os.environ["DATABRICKS_TOKEN"]
+          )
+          repo_path = os.environ["REPO_PATH"]
+          repos = list(w.repos.list(path_prefix=repo_path))
+          if not repos:
+              raise SystemExit(f"No Databricks Repo found at {repo_path}")
+          w.repos.update(repo_id=repos[0].id, branch="main")
+          print(f"Synced repo {repos[0].id} to branch main")
+          EOF
+
+      - name: Deploy/update Databricks jobs
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: |
+          pip install pyyaml --quiet
+          python scripts/deploy_databricks_jobs.py --env staging
+        continue-on-error: true
+
+  # ── Integration smoke test ────────────────────────────────────────────────────
+  smoke-test:
+    name: Staging Smoke Test
+    needs: [dbt-staging, databricks-staging]
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run smoke tests
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_SCHEMA: DBT_STAGING
+        run: python scripts/smoke_test.py --env staging
+
+  # ── Notify ────────────────────────────────────────────────────────────────────
+  notify:
+    name: Notify
+    needs: smoke-test
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Staging deploy status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const status = '${{ needs.smoke-test.result }}';
+            const icon   = status === 'success' ? '✅' : '❌';
+            const sha    = context.sha.slice(0, 7);
+            const msg    = `${icon} Staging deploy ${status} — \`${sha}\` by @${context.actor}`;
+            console.log(msg);
+            // Uncomment to post to Slack:
+            // await fetch(process.env.SLACK_WEBHOOK, {
+            //   method: 'POST',
+            //   body: JSON.stringify({ text: msg })
+            // });

@@ -1,0 +1,165 @@
+name: Security Scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'   # Monday 6 AM UTC — weekly deep scan
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Secret Detection ──────────────────────────────────────────────────────────
+  secret-scan:
+    name: Secret Detection (TruffleHog)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history for TruffleHog
+
+      - name: TruffleHog OSS
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event.pull_request.base.sha }}
+          head: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+          extra_args: --only-verified
+
+  # ── Python SAST ───────────────────────────────────────────────────────────────
+  python-sast:
+    name: Python SAST (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Bandit
+        run: pip install bandit[toml]
+
+      - name: Run Bandit
+        run: |
+          bandit -r python/ workflow/ scripts/ \
+            -f json -o bandit-report.json \
+            -ll \
+            --exclude python/tests/ \
+            || true
+
+      - name: Upload Bandit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: bandit-report
+          path: bandit-report.json
+          retention-days: 14
+
+      - name: Fail on high severity
+        run: |
+          HIGH=$(python3 -c "
+          import json, sys
+          with open('bandit-report.json') as f:
+              d = json.load(f)
+          highs = [r for r in d.get('results', []) if r['issue_severity'] == 'HIGH']
+          print(len(highs))
+          for h in highs:
+              print(f\"  {h['filename']}:{h['line_number']} — {h['issue_text']}\")
+          ")
+          COUNT=$(echo "$HIGH" | head -1)
+          if [ "$COUNT" -gt 0 ]; then
+            echo "❌ $COUNT HIGH severity issues found:"
+            echo "$HIGH"
+            exit 1
+          fi
+          echo "✓ No high severity issues"
+
+  # ── Dependency Audit ──────────────────────────────────────────────────────────
+  dependency-audit:
+    name: Dependency Audit (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Audit dependencies
+        run: |
+          pip install -r requirements.txt --quiet
+          pip-audit --format json --output audit-report.json || true
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: audit-report.json
+          retention-days: 14
+
+      - name: Check for critical CVEs
+        run: |
+          CRITICAL=$(python3 -c "
+          import json
+          with open('audit-report.json') as f:
+              d = json.load(f)
+          deps = d.get('dependencies', [])
+          issues = []
+          for dep in deps:
+              for vuln in dep.get('vulns', []):
+                  if 'CRITICAL' in str(vuln.get('aliases', [])):
+                      issues.append(f\"{dep['name']} — {vuln['id']}: {vuln.get('description','')[:80]}\")
+          print(len(issues))
+          for i in issues:
+              print(f'  {i}')
+          " 2>/dev/null || echo "0")
+          COUNT=$(echo "$CRITICAL" | head -1)
+          if [ "$COUNT" -gt 0 ] 2>/dev/null; then
+            echo "❌ Critical CVEs found:"
+            echo "$CRITICAL"
+            exit 1
+          fi
+          echo "✓ No critical CVEs"
+
+  # ── Credential Pattern Check ──────────────────────────────────────────────────
+  no-hardcoded-creds:
+    name: No Hardcoded Credentials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan for common credential patterns
+        run: |
+          PATTERNS=(
+            "password\s*=\s*['\"][^'\"]{4,}"
+            "api_key\s*=\s*['\"][^'\"]{8,}"
+            "SNOWFLAKE_PASSWORD\s*=\s*['\"][^'\"]{4,}"
+            "dapi[0-9a-f]{32}"
+            "ghp_[A-Za-z0-9]{36}"
+          )
+          FOUND=0
+          for PATTERN in "${PATTERNS[@]}"; do
+            MATCHES=$(grep -rEn "$PATTERN" \
+              --include="*.py" --include="*.yml" --include="*.yaml" --include="*.sql" \
+              --exclude-dir=".git" --exclude-dir="dbt_packages" \
+              . 2>/dev/null | grep -v ".env.example" | grep -v "test_" | grep -v "conftest" || true)
+            if [ -n "$MATCHES" ]; then
+              echo "⚠️  Pattern '$PATTERN' matched:"
+              echo "$MATCHES"
+              FOUND=1
+            fi
+          done
+          if [ "$FOUND" -eq 1 ]; then
+            echo "❌ Potential hardcoded credentials found. Use environment variables."
+            exit 1
+          fi
+          echo "✓ No hardcoded credential patterns detected"

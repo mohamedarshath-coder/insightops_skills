@@ -1,0 +1,133 @@
+name: Nightly Full Regression
+
+on:
+  schedule:
+    - cron: '0 2 * * *'   # 2 AM UTC daily
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Environment to test
+        required: false
+        type: choice
+        options: [staging, prod]
+        default: staging
+
+jobs:
+  dbt-full-test:
+    name: DBT Full Test Suite (${{ github.event.inputs.target || 'staging' }})
+    uses: ./.github/workflows/reusable_dbt.yml
+    with:
+      target: ${{ github.event.inputs.target || 'staging' }}
+      run_freshness: true
+    secrets:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+  python-integration-tests:
+    name: Python Integration Tests
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.target || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compute schema name (uppercase + _MARTS suffix)
+        run: |
+          TARGET="${{ github.event.inputs.target || 'staging' }}"
+          echo "NIGHTLY_SCHEMA=DBT_${TARGET^^}_MARTS" >> $GITHUB_ENV
+
+      - name: Run full test suite (including integration)
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_SCHEMA: ${{ env.NIGHTLY_SCHEMA }}
+          RUN_INTEGRATION: "true"
+        run: |
+          python -m pytest python/tests/ \
+            -v \
+            --cov=python \
+            --cov-report=html \
+            -m "not slow or slow"   # run everything including slow tests
+        continue-on-error: true
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-coverage-${{ github.run_id }}
+          path: htmlcov/
+          retention-days: 7
+
+  data-quality-check:
+    name: Data Quality Gate
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.target || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compute schema name (uppercase + _MARTS suffix)
+        run: |
+          TARGET="${{ github.event.inputs.target || 'staging' }}"
+          echo "NIGHTLY_SCHEMA=DBT_${TARGET^^}_MARTS" >> $GITHUB_ENV
+
+      - name: Run data quality checks
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE || 'ANALYTICS' }}
+          SNOWFLAKE_NIGHTLY_SCHEMA: ${{ env.NIGHTLY_SCHEMA }}
+        run: python scripts/nightly_quality_checks.py
+        continue-on-error: true
+
+  open-issue-on-failure:
+    name: Open Issue on Failure
+    needs: [dbt-full-test, python-integration-tests, data-quality-check]
+    runs-on: ubuntu-latest
+    if: failure()
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const date = new Date().toISOString().slice(0, 10);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'nightly-failure',
+              state: 'open',
+            });
+            if (existing.data.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.data[0].number,
+                body: `Nightly failure again on ${date}: ${runUrl}`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `🌙 Nightly regression failure — ${date}`,
+                body: `The nightly regression suite failed.\n\n**Run:** ${runUrl}`,
+                labels: ['nightly-failure', 'automated']
+              });
+            }

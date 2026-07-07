@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: marks tests that require a real Snowflake connection (run with -m integration)",
+]
+
+[tool.isort]
+profile = "black"
+
+[tool.black]
+line-length = 88

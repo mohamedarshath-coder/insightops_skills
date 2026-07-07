@@ -1,0 +1,124 @@
+name: Databricks — Deploy Jobs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'databricks/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [staging, prod]
+      job_name:
+        description: Specific job to deploy (leave blank for all)
+        required: false
+        type: string
+
+concurrency:
+  group: databricks-deploy-${{ github.event.inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: |
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Databricks SDK
+        run: pip install databricks-sdk databricks-cli pyyaml
+
+      - name: Check Databricks credentials
+        id: check_creds
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: |
+          if [ -z "$DATABRICKS_HOST" ] || [ -z "$DATABRICKS_TOKEN" ]; then
+            echo "::warning::DATABRICKS_HOST_STAGING or DATABRICKS_TOKEN_STAGING secrets not configured — skipping Databricks deploy"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Validate job configs
+        run: python scripts/deploy_databricks_jobs.py --validate-only
+
+      - name: Deploy jobs (staging)
+        if: steps.check_creds.outputs.skip == 'false'
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: |
+          python scripts/deploy_databricks_jobs.py \
+            --env staging \
+            ${{ github.event.inputs.job_name && format('--job {0}', github.event.inputs.job_name) || '' }}
+
+      - name: Verify jobs deployed
+        if: steps.check_creds.outputs.skip == 'false'
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: python scripts/deploy_databricks_jobs.py --list --env staging
+
+      - name: Trigger staging pipeline run
+        if: steps.check_creds.outputs.skip == 'false'
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+        run: python scripts/trigger_databricks_job.py --env staging --wait
+
+  deploy-prod:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production
+    if: |
+      github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'prod'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Databricks SDK
+        run: pip install databricks-sdk databricks-cli pyyaml
+
+      - name: Check Databricks credentials
+        id: check_creds_prod
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_PROD }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_PROD }}
+        run: |
+          if [ -z "$DATABRICKS_HOST" ] || [ -z "$DATABRICKS_TOKEN" ]; then
+            echo "::warning::DATABRICKS_HOST_PROD or DATABRICKS_TOKEN_PROD secrets not configured — skipping Databricks deploy"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Validate job configs
+        run: python scripts/deploy_databricks_jobs.py --validate-only
+
+      - name: Deploy jobs (prod)
+        if: steps.check_creds_prod.outputs.skip == 'false'
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_PROD }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN_PROD }}
+        run: |
+          python scripts/deploy_databricks_jobs.py \
+            --env prod \
+            ${{ github.event.inputs.job_name && format('--job {0}', github.event.inputs.job_name) || '' }}

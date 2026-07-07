@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: stg_orders
+    description: Cleaned and renamed orders from the raw source
+    columns:
+      - name: order_id
+        tests: [unique, not_null]
+      - name: customer_id
+        tests: [not_null]
+      - name: status
+        tests:
+          - accepted_values:
+              values: ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded']
+      - name: net_amount
+        tests: [not_null]
+      - name: created_at
+        tests: [not_null]
+
+  - name: stg_customers
+    description: Cleaned customer master data
+    columns:
+      - name: customer_id
+        tests: [unique, not_null]
+      - name: email
+        tests: [unique, not_null]
+        meta:
+          pii: true
+
+  - name: stg_order_items
+    description: Cleaned order line items
+    columns:
+      - name: order_item_id
+        tests: [unique, not_null]
+      - name: order_id
+        tests: [not_null]
+      - name: product_id
+        tests: [not_null]
+
+  - name: stg_products
+    description: Cleaned product catalog
+    columns:
+      - name: product_id
+        tests: [unique, not_null]
+      - name: product_name
+        tests: [not_null]

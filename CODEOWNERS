@@ -1,0 +1,61 @@
+# CODEOWNERS
+# Each line is a file pattern followed by one or more owners.
+# Owners are automatically requested for review when a PR changes matching files.
+# Format: <pattern> @<github-username> or @<org>/<team>
+
+# ── DBT Models ────────────────────────────────────────────────────────────────
+
+# Staging models — data ingestion team owns raw layer cleansing
+dbt/models/staging/                 @data-eng/ingestion-team
+
+# Intermediate models — data engineering core team
+dbt/models/intermediate/            @data-eng/core-team
+
+# Mart models — analytics engineering team reviews all fact/dim changes
+dbt/models/marts/                   @data-eng/analytics-eng
+
+# Specific high-impact mart models — senior reviewer required
+dbt/models/marts/fct_orders.sql             @data-eng/senior-eng
+dbt/models/marts/fct_customer_lifetime_value.sql  @data-eng/senior-eng
+dbt/models/marts/fct_revenue_forecast.sql   @data-eng/senior-eng
+
+# DBT macros — any macro change requires core team sign-off
+dbt/macros/                         @data-eng/core-team
+
+# DBT project config — lead engineer must approve
+dbt/dbt_project.yml                 @data-eng/lead-eng
+dbt/packages.yml                    @data-eng/lead-eng
+
+# ── Python ────────────────────────────────────────────────────────────────────
+
+# Shared utilities (connection, config, logger) — any change affects everything
+python/utils/                       @data-eng/lead-eng
+
+# Transformation scripts
+python/transformation/              @data-eng/core-team
+
+# Tests — QA team reviews all test additions/removals
+python/tests/                       @data-eng/qa-team
+
+# ── Snowflake DDL & Grants ────────────────────────────────────────────────────
+
+# DDL and RBAC changes require data platform lead approval
+snowflake/                          @data-eng/platform-lead
+
+# ── Databricks ────────────────────────────────────────────────────────────────
+
+databricks/                         @data-eng/platform-lead
+
+# ── CI/CD ─────────────────────────────────────────────────────────────────────
+
+# All workflow changes require DevOps or lead engineer review
+.github/workflows/                  @data-eng/lead-eng @data-eng/devops
+
+# ── Workflow Scripts ──────────────────────────────────────────────────────────
+
+workflow/                           @data-eng/core-team
+
+# ── Skills / CLAUDE.md ────────────────────────────────────────────────────────
+
+.claude/                            @data-eng/lead-eng
+CLAUDE.md                           @data-eng/lead-eng

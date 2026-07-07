@@ -1,0 +1,41 @@
+analytics:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "<your-account>"          # e.g. xy12345.us-east-1
+      user: "<your-username>"
+      password: "<your-password>"
+      role: TRANSFORMER
+      database: ANALYTICS
+      warehouse: TRANSFORM_WH
+      schema: DBT_DEV
+      threads: 4
+      client_session_keep_alive: false
+      query_tag: "ai-sdlc-dev"
+
+    staging:
+      type: snowflake
+      account: "<your-account>"
+      user: "<your-username>"
+      password: "<your-password>"
+      role: TRANSFORMER
+      database: ANALYTICS
+      warehouse: TRANSFORM_WH
+      schema: DBT_STAGING
+      threads: 4
+      client_session_keep_alive: false
+      query_tag: "ai-sdlc-staging"
+
+    prod:
+      type: snowflake
+      account: "<your-account>"
+      user: "<your-username>"
+      password: "<your-password>"
+      role: TRANSFORMER
+      database: ANALYTICS
+      warehouse: TRANSFORM_WH
+      schema: DBT_PROD
+      threads: 8
+      client_session_keep_alive: false
+      query_tag: "ai-sdlc-prod"

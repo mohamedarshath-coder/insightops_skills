@@ -1,0 +1,50 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Get-ChildItem -Path \"d:\\\\ai_new\" -Recurse -Directory)",
+      "Bash(Select-Object -ExpandProperty FullName)",
+      "Bash(Test-Path \"d:\\\\ai_new\\\\tmp\\\\dbt-output\")",
+      "Bash(git *)",
+      "Bash(gh *)",
+      "Bash(make *)",
+      "Bash(python workflow/*)",
+      "Bash(cd dbt && dbt *)",
+      "Bash(mkdir -p tmp/dbt-output/*)",
+      "mcp__claude_ai_Google_Drive__read_file_content",
+      "Bash(dbt deps *)",
+      "Bash(dbt compile *)",
+      "mcp__claude_ai_Atlassian__createConfluencePage",
+      "Bash(mv d:/ai_new/.claude/commands/dbt-sdlc.md d:/ai_new/.claude/commands/jira-tickets.md)",
+      "mcp__claude_ai_Atlassian__getJiraIssue",
+      "Bash(tee ../tmp/dbt-output/SCRUM-32/dbt_run.txt)",
+      "Bash(set SNOWFLAKE_ACCOUNT=placeholder)",
+      "Bash(dbt parse *)",
+      "Bash(python -c \"import subprocess, os; from dotenv import load_dotenv; load_dotenv\\('.env'\\); os.chdir\\('dbt'\\); result = subprocess.run\\(['dbt', 'test', '--select', 'fct_product_return_rate', '--profiles-dir', os.path.expanduser\\('~/.dbt'\\)], env=os.environ\\)\")",
+      "Bash(tee tmp/dbt-output/SCRUM-32/dbt_test.txt)",
+      "Bash(python -c \"import subprocess, os; from dotenv import load_dotenv; load_dotenv\\('.env'\\); os.chdir\\('dbt'\\); subprocess.run\\(['dbt', 'run', '--select', 'fct_product_return_rate', '--profiles-dir', os.path.expanduser\\('~/.dbt'\\)], env=os.environ\\)\")",
+      "Bash(tee tmp/dbt-output/SCRUM-32/dbt_run.txt)",
+      "Bash(python -c \"import subprocess, os; from dotenv import load_dotenv; load_dotenv\\('.env'\\); os.chdir\\('dbt'\\); subprocess.run\\(['dbt', 'test', '--select', 'fct_product_return_rate', '--profiles-dir', os.path.expanduser\\('~/.dbt'\\)], env=os.environ\\)\")",
+      "Bash(python -c ' *)"
+    ],
+    "additionalDirectories": [
+      "d:\\ai_new\\.claude\\commands"
+    ]
+  },
+  "mcpServers": {
+    "snowflake": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-snowflake"
+      ],
+      "env": {
+        "SNOWFLAKE_ACCOUNT": "${SNOWFLAKE_ACCOUNT}",
+        "SNOWFLAKE_USER": "${SNOWFLAKE_USER}",
+        "SNOWFLAKE_PASSWORD": "${SNOWFLAKE_PASSWORD}",
+        "SNOWFLAKE_ROLE": "${SNOWFLAKE_ROLE}",
+        "SNOWFLAKE_WAREHOUSE": "${SNOWFLAKE_WAREHOUSE}",
+        "SNOWFLAKE_DATABASE": "${SNOWFLAKE_DATABASE}",
+        "SNOWFLAKE_SCHEMA": "${SNOWFLAKE_SCHEMA}"
+      }
+    }
+  }
+}

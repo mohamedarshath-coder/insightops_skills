@@ -1,0 +1,18 @@
+version: 2
+
+seeds:
+  - name: order_status_labels
+    description: Reference table mapping raw order status codes to display labels and active flags.
+    columns:
+      - name: status
+        description: Raw status value as it appears in stg_orders.
+        tests: [unique, not_null]
+      - name: label
+        description: Human-readable display label for BI tools.
+        tests: [not_null]
+      - name: is_active
+        description: Whether orders in this status are considered active (not terminal).
+        tests: [not_null]
+      - name: sort_order
+        description: Display sort order for dashboards.
+        tests: [not_null]

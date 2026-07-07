@@ -1,0 +1,145 @@
+name: Reusable — DBT Run + Test
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: DBT target (dev / staging / prod)
+        required: true
+        type: string
+      dbt_select:
+        description: dbt --select filter (default = all models)
+        required: false
+        type: string
+        default: ''
+      run_freshness:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      SNOWFLAKE_ACCOUNT:
+        required: true
+      SNOWFLAKE_USER:
+        required: true
+      SNOWFLAKE_PASSWORD:
+        required: true
+    outputs:
+      run_status:
+        description: "dbt run result: success | failure"
+        value: ${{ jobs.dbt.outputs.run_status }}
+
+jobs:
+  dbt:
+    name: DBT (${{ inputs.target }})
+    runs-on: ubuntu-latest
+    outputs:
+      run_status: ${{ steps.run.outcome }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: pip install dbt-core==1.8.7 dbt-snowflake==1.8.4
+
+      - name: Cache dbt packages
+        uses: actions/cache@v4
+        with:
+          path: dbt/dbt_packages
+          key: dbt-packages-${{ hashFiles('dbt/packages.yml') }}
+
+      - name: Write profiles.yml
+        env:
+          SF_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SF_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SF_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TARGET: ${{ inputs.target }}
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << EOF
+          analytics:
+            target: ${DBT_TARGET}
+            outputs:
+              ${DBT_TARGET}:
+                type: snowflake
+                account: "${SF_ACCOUNT}"
+                user: "${SF_USER}"
+                password: "${SF_PASSWORD}"
+                role: TRANSFORMER
+                database: ANALYTICS
+                warehouse: TRANSFORM_WH
+                schema: DBT_${DBT_TARGET^^}
+                threads: 4
+          EOF
+
+      - name: dbt deps
+        run: cd dbt && dbt deps --profiles-dir ~/.dbt
+
+      - name: dbt seed
+        run: cd dbt && dbt seed --profiles-dir ~/.dbt --target ${{ inputs.target }}
+
+      - name: dbt run
+        id: run
+        run: |
+          SELECT_FLAG=""
+          if [ -n "${{ inputs.dbt_select }}" ]; then
+            SELECT_FLAG="--select ${{ inputs.dbt_select }}"
+          fi
+          cd dbt && dbt run --profiles-dir ~/.dbt --target ${{ inputs.target }} $SELECT_FLAG
+
+      - name: dbt test
+        run: |
+          SELECT_FLAG=""
+          EXCLUDE_FLAG=""
+          if [ -n "${{ inputs.dbt_select }}" ]; then
+            SELECT_FLAG="--select ${{ inputs.dbt_select }}"
+          fi
+          if [ "${{ inputs.target }}" = "ci" ]; then
+            EXCLUDE_FLAG="--exclude source:*"
+          fi
+          cd dbt && dbt test --profiles-dir ~/.dbt --target ${{ inputs.target }} $SELECT_FLAG $EXCLUDE_FLAG
+
+      - name: dbt source freshness
+        if: inputs.run_freshness
+        run: cd dbt && dbt source freshness --profiles-dir ~/.dbt --target ${{ inputs.target }}
+        continue-on-error: true
+
+      - name: dbt clean up CI schema
+        if: inputs.target == 'ci'
+        env:
+          SF_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SF_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SF_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SF_DATABASE: ${{ vars.SNOWFLAKE_DATABASE || 'ANALYTICS' }}
+          SF_ROLE: ${{ vars.SNOWFLAKE_ROLE || 'TRANSFORMER' }}
+          SF_WAREHOUSE: ${{ vars.SNOWFLAKE_WAREHOUSE || 'TRANSFORM_WH' }}
+        run: |
+          python3 - <<'EOF'
+          import snowflake.connector, os
+          db = os.environ.get("SF_DATABASE", "ANALYTICS")
+          conn = snowflake.connector.connect(
+              account=os.environ["SF_ACCOUNT"],
+              user=os.environ["SF_USER"],
+              password=os.environ["SF_PASSWORD"],
+              role=os.environ.get("SF_ROLE", "TRANSFORMER"),
+              database=db,
+              warehouse=os.environ.get("SF_WAREHOUSE", "TRANSFORM_WH"),
+          )
+          conn.cursor().execute(f"DROP SCHEMA IF EXISTS {db}.DBT_CI CASCADE")
+          conn.close()
+          print(f"CI schema {db}.DBT_CI cleaned up")
+          EOF
+
+      - name: Upload dbt artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbt-artifacts-${{ inputs.target }}-${{ github.run_id }}
+          path: |
+            dbt/target/manifest.json
+            dbt/target/run_results.json
+          retention-days: 30

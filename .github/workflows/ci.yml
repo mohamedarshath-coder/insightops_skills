@@ -1,0 +1,285 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Cancel in-progress runs on the same branch when a new commit is pushed
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── 1. Lint ──────────────────────────────────────────────────────────────────
+  lint:
+    name: Lint (Python + SQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install lint tools
+        run: pip install flake8 sqlfluff black isort
+
+      - name: flake8
+        run: flake8 python/ workflow/ scripts/ --max-line-length=120 --statistics
+
+      - name: black (check only)
+        run: black python/ workflow/ scripts/ --check --diff
+
+      - name: isort (check only)
+        run: isort python/ workflow/ scripts/ --check-only --diff
+
+      - name: sqlfluff lint
+        run: sqlfluff lint dbt/models/ --dialect snowflake --format github-annotation
+        continue-on-error: true   # annotate PRs but don't block merges on SQL style
+
+  # ── 2. Python Tests ──────────────────────────────────────────────────────────
+  python-tests:
+    name: Python Tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest
+        run: |
+          python -m pytest python/tests/ \
+            -v \
+            --cov=python \
+            --cov-report=xml \
+            --cov-report=term-missing \
+            --junitxml=test-results-${{ matrix.python-version }}.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.python-version }}
+          path: test-results-${{ matrix.python-version }}.xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          file: coverage.xml
+          flags: python-${{ matrix.python-version }}
+        continue-on-error: true
+
+  # ── 3. DBT Parse (fast syntax check — no Snowflake connection) ───────────────
+  dbt-parse:
+    name: DBT Parse & Compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: pip install dbt-core==1.8.7 dbt-snowflake==1.8.4
+
+      - name: Cache dbt packages
+        uses: actions/cache@v4
+        with:
+          path: dbt/dbt_packages
+          key: dbt-packages-${{ hashFiles('dbt/packages.yml') }}
+
+      - name: Write CI profiles (dummy — parse only)
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          analytics:
+            target: ci
+            outputs:
+              ci:
+                type: snowflake
+                account: dummy.us-east-1
+                user: ci_user
+                password: ci_password
+                role: TRANSFORMER
+                database: ANALYTICS
+                warehouse: TRANSFORM_WH
+                schema: CI_TEST
+                threads: 1
+          EOF
+
+      - name: dbt deps
+        run: cd dbt && dbt deps --profiles-dir ~/.dbt
+
+      - name: dbt parse (validates all SQL/Jinja syntax)
+        run: cd dbt && dbt parse --profiles-dir ~/.dbt --target ci
+
+  # ── 4a. Detect which DBT models changed in this PR ───────────────────────────
+  detect-changes:
+    name: Detect Changed DBT Models
+    runs-on: ubuntu-latest
+    outputs:
+      dbt_select: ${{ steps.models.outputs.dbt_select }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find changed dbt models
+        id: models
+        run: |
+          MODELS=$(git diff --name-only origin/main...HEAD -- 'dbt/models/**/*.sql' \
+            | sed 's|.*/||; s|\.sql$||' \
+            | sort -u | tr '\n' ' ' | xargs)
+          echo "dbt_select=${MODELS}" >> $GITHUB_OUTPUT
+          echo "Changed models: ${MODELS:-'(none — will run all)'}"
+
+  # ── 4b. DBT Run + Test against real Snowflake CI schema ──────────────────────
+  dbt-run-ci:
+    name: DBT Run + Test (Snowflake CI)
+    needs: [dbt-parse, detect-changes]
+    uses: ./.github/workflows/reusable_dbt.yml
+    with:
+      target: ci
+      dbt_select: ${{ needs.detect-changes.outputs.dbt_select }}
+      run_freshness: false
+    secrets:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+  # ── 5. Python Integration Tests (against real Snowflake) ────────────────────
+  python-integration-tests:
+    name: Python Integration Tests (Snowflake)
+    needs: [python-tests, dbt-run-ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Python integration tests against Snowflake
+        run: |
+          python -m pytest python/tests/ \
+            -m integration \
+            -v \
+            --junitxml=integration-test-results.xml
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_ROLE: TRANSFORMER
+          SNOWFLAKE_WAREHOUSE: TRANSFORM_WH
+          SNOWFLAKE_DATABASE: ANALYTICS
+          SNOWFLAKE_SCHEMA: DBT_DEV_MARTS
+
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: integration-test-results.xml
+
+  # ── 6. PR Body Check (dbt PRs only) ─────────────────────────────────────────
+  pr-body-check:
+    name: PR Body Check
+    needs: [detect-changes]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.dbt_select != ''
+    steps:
+      - name: Validate PR body format
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.pull_request.body || '';
+            const errors = [];
+
+            if (!/SCRUM-\d+/.test(body)) {
+              errors.push('PR body must reference a SCRUM ticket (e.g. SCRUM-26)');
+            }
+            if (!body.includes('<details>')) {
+              errors.push('PR body must include at least one <details> block with dbt output');
+            }
+            if (!/dbt run/i.test(body)) {
+              errors.push('PR body must include dbt run output');
+            }
+            if (!/dbt test/i.test(body)) {
+              errors.push('PR body must include dbt test output');
+            }
+
+            if (errors.length > 0) {
+              core.setFailed('PR body validation failed:\n' + errors.map(e => '  • ' + e).join('\n'));
+            } else {
+              console.log('PR body validation passed ✅');
+            }
+
+  # ── 7. Duplicate Code Check (warn only) ──────────────────────────────────────
+  duplicate-code:
+    name: Duplicate Code Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install pylint
+        run: pip install pylint
+
+      - name: Check for duplicate code blocks
+        run: |
+          pylint python/ workflow/ scripts/ \
+            --disable=all \
+            --enable=duplicate-code \
+            --min-similarity-lines=10 \
+            --ignore-imports=yes \
+            -f text || true
+        continue-on-error: true   # warn only — does not block merges
+
+  # ── 8. CI Gate ───────────────────────────────────────────────────────────────
+  # Single job that PR branch protection rules can point to
+  ci-passed:
+    name: CI Passed
+    needs: [lint, python-tests, dbt-parse, detect-changes, dbt-run-ci, python-integration-tests, pr-body-check]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check all jobs
+        run: |
+          PR_CHECK="${{ needs.pr-body-check.result }}"
+          if [[ "${{ needs.lint.result }}" != "success" || \
+                "${{ needs.python-tests.result }}" != "success" || \
+                "${{ needs.dbt-parse.result }}" != "success" || \
+                "${{ needs.dbt-run-ci.result }}" != "success" || \
+                "${{ needs.python-integration-tests.result }}" != "success" ]]; then
+            echo "One or more CI jobs failed"
+            exit 1
+          fi
+          if [[ "$PR_CHECK" != "success" && "$PR_CHECK" != "skipped" ]]; then
+            echo "PR body check failed"
+            exit 1
+          fi
+          echo "All CI checks passed"

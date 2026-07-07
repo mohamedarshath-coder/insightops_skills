@@ -1,0 +1,7 @@
+status,label,is_active,sort_order
+pending,Pending,true,1
+confirmed,Confirmed,true,2
+shipped,Shipped,true,3
+delivered,Delivered,true,4
+cancelled,Cancelled,false,5
+refunded,Refunded,false,6

@@ -1,0 +1,89 @@
+name: daily_analytics_pipeline
+
+schedule:
+  quartz_cron_expression: "0 0 3 * * ?"   # 3 AM UTC daily
+  timezone_id: UTC
+  pause_status: UNPAUSED
+
+job_clusters:
+  - job_cluster_key: transform_cluster
+    new_cluster:
+      spark_version: 15.4.x-scala2.12
+      node_type_id: Standard_DS3_v2
+      num_workers: 4
+      spark_conf:
+        spark.databricks.delta.optimizeWrite.enabled: "true"
+        spark.databricks.delta.autoCompact.enabled: "true"
+
+tasks:
+  - task_key: ingest_orders
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/ingestion/ingest_orders
+      base_parameters:
+        source_path: s3://your-org-data-lake/raw/orders/
+        target_table: raw.ecommerce.orders
+        load_mode: append
+
+  - task_key: ingest_customers
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/ingestion/ingest_customers
+      base_parameters:
+        source_path: s3://your-org-data-lake/raw/customers/
+        target_table: raw.ecommerce.customers
+        load_mode: append
+
+  - task_key: ingest_products
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/ingestion/ingest_products
+      base_parameters:
+        source_path: s3://your-org-data-lake/raw/products/
+        target_table: raw.ecommerce.products
+        load_mode: append
+
+  - task_key: ingest_order_items
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/ingestion/ingest_order_items
+      base_parameters:
+        source_path: s3://your-org-data-lake/raw/order_items/
+        target_table: raw.ecommerce.order_items
+        load_mode: append
+
+  - task_key: compute_ltv
+    depends_on:
+      - task_key: ingest_orders
+      - task_key: ingest_customers
+      - task_key: ingest_products
+      - task_key: ingest_order_items
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/transformation/compute_customer_ltv
+      base_parameters:
+        orders_table: analytics.marts.fct_orders
+        output_table: analytics.marts.customer_ltv
+        prediction_days: "365"
+
+  # InsightOps: fires a GitHub repository_dispatch when anything above fails,
+  # triggering the self-healing pipeline_failure_handler.yml workflow.
+  - task_key: notify_pipeline_failure
+    depends_on:
+      - task_key: ingest_orders
+      - task_key: ingest_customers
+      - task_key: ingest_products
+      - task_key: ingest_order_items
+      - task_key: compute_ltv
+    run_if: AT_LEAST_ONE_FAILED
+    job_cluster_key: transform_cluster
+    notebook_task:
+      notebook_path: /Repos/ai-sdlc/databricks/notebooks/utils/notify_pipeline_failure
+      base_parameters:
+        github_repo: mohamedarshath-coder/insightops_skills
+        secrets_scope: insightops
+        job_name: daily_analytics_pipeline
+
+email_notifications:
+  on_failure:
+    - your@email.com

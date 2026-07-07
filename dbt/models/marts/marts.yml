@@ -1,0 +1,691 @@
+version: 2
+
+models:
+  - name: fct_discount_impact
+    description: >
+      Measures promotional discount impact on order volume, revenue, and AOV by date and product
+      category. One row per order_date + product_category. Compares discounted vs non-discounted
+      orders side by side to evaluate whether promotions drive incremental revenue or erode margin.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [order_date, product_category]
+    columns:
+      - name: order_date
+        description: Date the orders were placed. Composite primary key (part 1).
+        data_tests:
+          - not_null
+      - name: product_category
+        description: Product category from order line items. Composite primary key (part 2).
+        data_tests:
+          - not_null
+      - name: discounted_orders
+        description: Count of distinct orders with discount_amount > 0.
+        data_tests:
+          - not_null
+      - name: non_discounted_orders
+        description: Count of distinct orders with no discount applied.
+        data_tests:
+          - not_null
+      - name: total_orders
+        description: Total distinct orders for this date + category combination.
+        data_tests:
+          - not_null
+      - name: discounted_revenue
+        description: Sum of line_total for discounted orders in this date + category.
+        data_tests:
+          - not_null
+      - name: non_discounted_revenue
+        description: Sum of line_total for non-discounted orders.
+        data_tests:
+          - not_null
+      - name: total_revenue
+        description: Total line_total across all orders for this date + category.
+        data_tests:
+          - not_null
+      - name: discounted_aov
+        description: Average order value for discounted orders (discounted_revenue / discounted_orders).
+      - name: non_discounted_aov
+        description: Average order value for non-discounted orders.
+      - name: total_discount_amount
+        description: Total discount attributed to this category, proportional to line_total share.
+        data_tests:
+          - not_null
+      - name: discount_rate_pct
+        description: total_discount_amount / gross_revenue * 100. Range 0-100.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+        data_tests:
+          - not_null
+
+  - name: fct_revenue_forecast
+    description: Weekly revenue forecast per product category using 4-week rolling average and WoW growth trend. One row per category per week.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [category, week_start_date]
+    columns:
+      - name: category
+        description: Product category (lower-cased).
+        data_tests: [not_null]
+      - name: week_start_date
+        description: Monday start date of the ISO week.
+        data_tests: [not_null]
+      - name: actual_revenue
+        description: Actual sum of line totals for the category in this week.
+        data_tests: [not_null]
+      - name: rolling_avg_revenue
+        description: 4-week rolling average of actual_revenue (ROWS BETWEEN 3 PRECEDING AND CURRENT ROW).
+        data_tests: [not_null]
+      - name: prev_week_revenue
+        description: Actual revenue from the previous week for this category. Null for the first week.
+      - name: wow_growth_rate
+        description: Week-over-week revenue change ratio ((current - prev) / prev). Null for the first week.
+      - name: avg_wow_growth_rate
+        description: 4-week rolling average of wow_growth_rate. Used as trend signal for forecast.
+      - name: next_week_forecast
+        description: Projected revenue for next week = rolling_avg_revenue * (1 + avg_wow_growth_rate). Always >= 0.
+        data_tests: [not_null]
+      - name: forecast_confidence
+        description: Confidence tier based on avg_wow_growth_rate volatility — High (stable), Medium, or Low (volatile).
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['High', 'Medium', 'Low']
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_customer_purchase_velocity
+    description: Customer purchase velocity. One row per customer with 3+ completed orders. Compares early vs recent order cadence to identify accelerating, stable, decelerating, or stalling buyers.
+    columns:
+      - name: customer_id
+        description: Unique customer identifier.
+        data_tests: [unique, not_null]
+      - name: total_orders
+        description: Total number of completed (non-cancelled, non-refunded) orders.
+        data_tests: [not_null]
+      - name: early_avg_gap_days
+        description: Average days between orders in the first half of the customer's order history.
+        data_tests: [not_null]
+      - name: recent_avg_gap_days
+        description: Average days between orders in the second half of the customer's order history.
+        data_tests: [not_null]
+      - name: velocity_score
+        description: early_avg_gap_days minus recent_avg_gap_days. Positive = ordering faster (accelerating), negative = ordering slower (decelerating).
+        data_tests: [not_null]
+      - name: velocity_percentile
+        description: NTILE(100) rank of velocity_score. 100 = fastest accelerating, 1 = most stalling.
+        data_tests: [not_null]
+      - name: velocity_tier
+        description: Velocity tier derived from velocity_score — Accelerating, Stable, Decelerating, or Stalling.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['Accelerating', 'Stable', 'Decelerating', 'Stalling']
+      - name: risk_tier
+        description: Churn risk tier from fct_customer_churn_risk. Unknown if customer not in churn model.
+        data_tests: [not_null]
+
+  - name: fct_customer_reactivation_window
+    description: Customer reactivation windows. One row per customer with 2+ completed orders. Identifies lapsed customers and scores urgency for win-back campaigns.
+    columns:
+      - name: customer_id
+        description: Unique customer identifier.
+        data_tests: [unique, not_null]
+      - name: last_order_date
+        description: Date of the customer's most recent completed order.
+        data_tests: [not_null]
+      - name: days_since_last_order
+        description: Days since the customer's last completed order.
+        data_tests: [not_null]
+      - name: avg_days_between_orders
+        description: Customer's average days between consecutive orders.
+        data_tests: [not_null]
+      - name: reactivation_window
+        description: Optimal reactivation window in days = avg_days_between_orders * 1.5.
+        data_tests: [not_null]
+      - name: is_lapsed
+        description: True if days_since_last_order exceeds reactivation_window.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: [true, false]
+      - name: urgency_score
+        description: Urgency score 0-100. Higher = more urgent to reactivate.
+        data_tests: [not_null]
+      - name: reactivation_priority
+        description: Priority tier based on urgency score.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['Immediate', 'Soon', 'Monitor']
+      - name: risk_tier
+        description: Churn risk tier from fct_customer_churn_risk. Unknown if not in churn model.
+        data_tests: [not_null]
+
+  - name: fct_product_affinity
+    description: Product affinity pairs. One row per product pair bought together by at least 10 customers. Affinity score = customers_bought_both / customers_bought_either * 100.
+    columns:
+      - name: product_a_id
+        description: First product ID in the pair (always lower ID to avoid duplicates).
+        data_tests: [not_null]
+      - name: product_b_id
+        description: Second product ID in the pair (always higher ID to avoid duplicates).
+        data_tests: [not_null]
+      - name: product_a_name
+        description: Name of the first product.
+        data_tests: [not_null]
+      - name: product_b_name
+        description: Name of the second product.
+        data_tests: [not_null]
+      - name: customers_bought_both
+        description: Number of distinct customers who bought both products.
+        data_tests: [not_null]
+      - name: customers_bought_either
+        description: Number of distinct customers who bought either product.
+        data_tests: [not_null]
+      - name: affinity_score
+        description: Jaccard similarity score — customers_bought_both / customers_bought_either * 100. Range 0-100.
+        data_tests: [not_null]
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_customer_churn_risk
+    description: Customer churn risk scores. One row per customer with at least 2 completed orders. Scores 0-100 based on recency gap ratio, frequency trend, and spend trend signals.
+    columns:
+      - name: customer_id
+        description: Unique customer identifier.
+        data_tests: [unique, not_null]
+      - name: last_order_date
+        description: Date of the customer's most recent completed order.
+        data_tests: [not_null]
+      - name: total_orders
+        description: Total number of completed (non-cancelled, non-refunded) orders.
+        data_tests: [not_null]
+      - name: recency_days
+        description: Days since the customer's last completed order as of today.
+        data_tests: [not_null]
+      - name: avg_days_between_orders
+        description: Customer's personal average number of days between consecutive orders.
+        data_tests: [not_null]
+      - name: recency_gap_ratio
+        description: recency_days divided by avg_days_between_orders. Ratio above 1.0 means overdue.
+        data_tests: [not_null]
+      - name: orders_first_half
+        description: Order count in the first chronological half of the customer's order history.
+        data_tests: [not_null]
+      - name: orders_second_half
+        description: Order count in the second chronological half of the customer's order history.
+        data_tests: [not_null]
+      - name: frequency_trend
+        description: orders_second_half divided by orders_first_half. Below 1.0 means declining frequency.
+      - name: avg_order_value_first_half
+        description: Average order value in the first half of the customer's order history.
+        data_tests: [not_null]
+      - name: avg_order_value_second_half
+        description: Average order value in the second half of the customer's order history.
+        data_tests: [not_null]
+      - name: spend_trend
+        description: avg_order_value_second_half divided by avg_order_value_first_half. Below 1.0 means declining spend.
+      - name: churn_risk_score
+        description: Composite churn risk score 0-100. Higher = higher churn risk.
+        data_tests: [not_null]
+      - name: risk_tier
+        description: Named risk tier derived from churn_risk_score.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['High Risk', 'Medium Risk', 'Low Risk']
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_orders
+    description: One row per order. Incremental, keyed on order_id.
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - accepted_values:
+              values: ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded']
+      - name: net_amount
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+      - name: order_date
+        data_tests: [not_null]
+
+  - name: dim_customers
+    description: Customer dimension with lifetime value and segment
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+        meta:
+          pii: true
+      - name: email
+        data_tests: [unique, not_null]
+        meta:
+          pii: true
+      - name: customer_segment
+        data_tests:
+          - accepted_values:
+              values: ['champion', 'loyal', 'potential', 'new', 'prospect']
+
+  - name: fct_revenue_by_region
+    description: Revenue aggregated by customer country/region, excluding cancelled and refunded orders.
+    columns:
+      - name: region
+        description: Customer country (lower-cased).
+        data_tests: [unique, not_null]
+      - name: total_revenue
+        description: Sum of net order amounts for the region.
+        data_tests: [not_null]
+      - name: order_count
+        description: Number of orders placed from the region.
+        data_tests: [not_null]
+      - name: avg_order_value
+        description: Average net order value for the region.
+        data_tests: [not_null]
+
+  - name: dim_products
+    description: Product dimension with sales aggregates
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+      - name: product_name
+        data_tests: [not_null]
+
+  - name: fct_daily_sales
+    description: Daily sales summary excluding cancelled and refunded orders. One row per order date.
+    columns:
+      - name: order_date
+        description: The calendar date of the orders.
+        data_tests: [unique, not_null]
+      - name: total_revenue
+        description: Sum of net order amounts for the day.
+        data_tests: [not_null]
+      - name: order_count
+        description: Number of distinct orders placed on the day.
+        data_tests: [not_null]
+      - name: customer_count
+        description: Number of distinct customers who placed orders on the day.
+        data_tests: [not_null]
+      - name: avg_order_value
+        description: Average net order value for the day (total_revenue / order_count).
+        data_tests: [not_null]
+      - name: total_units_sold
+        description: Total quantity of units sold on the day.
+        data_tests: [not_null]
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_category_performance
+    description: Performance metrics aggregated by product category, excluding cancelled and refunded orders.
+    columns:
+      - name: category
+        description: Product category (lower-cased).
+        data_tests: [unique, not_null]
+      - name: total_revenue
+        description: Sum of line totals for all valid orders in the category.
+        data_tests: [not_null]
+      - name: order_count
+        description: Number of distinct orders containing items from the category.
+        data_tests: [not_null]
+      - name: units_sold
+        description: Total quantity of units sold in the category.
+        data_tests: [not_null]
+      - name: avg_order_value
+        description: Average revenue per order for the category (total_revenue / order_count).
+        data_tests: [not_null]
+      - name: avg_unit_price
+        description: Average unit price of items sold in the category.
+        data_tests: [not_null]
+
+  - name: dim_date
+    description: Date dimension with one row per calendar day from 2023-01-01 to today.
+    columns:
+      - name: date_day
+        description: Calendar date.
+        data_tests: [unique, not_null]
+      - name: week_start
+        description: First day of the ISO week (Monday) containing date_day.
+        data_tests: [not_null]
+      - name: month_start
+        description: First day of the calendar month containing date_day.
+        data_tests: [not_null]
+      - name: year
+        description: Calendar year as integer (e.g. 2024).
+        data_tests: [not_null]
+      - name: day_of_week
+        description: Abbreviated day name (Mon, Tue, Wed, Thu, Fri, Sat, Sun).
+        data_tests: [not_null]
+      - name: is_weekend
+        description: True if the date falls on Saturday or Sunday.
+        data_tests: [not_null]
+
+  - name: fct_product_return_rate
+    description: Return rate metrics aggregated by product, excluding products with zero completed orders. One row per product.
+    columns:
+      - name: product_id
+        description: Unique product identifier.
+        data_tests: [unique, not_null]
+      - name: product_name
+        description: Product display name.
+        data_tests: [not_null]
+      - name: category
+        description: Product category.
+        data_tests: [not_null]
+      - name: total_orders
+        description: Count of distinct completed (non-cancelled, non-refunded) orders containing this product.
+        data_tests: [not_null]
+      - name: total_units_sold
+        description: Total quantity of units sold in completed orders.
+        data_tests: [not_null]
+      - name: returned_orders
+        description: Count of distinct orders with status refunded or cancelled.
+        data_tests: [not_null]
+      - name: returned_units
+        description: Total quantity of units in returned/cancelled orders.
+        data_tests: [not_null]
+      - name: revenue_lost_to_returns
+        description: Sum of line_total for all refunded or cancelled orders. Represents gross revenue lost.
+        data_tests: [not_null]
+      - name: return_rate_pct
+        description: returned_orders / all_orders * 100. Range 0-100. Denominator includes both completed and returned orders.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+        data_tests: [not_null]
+
+  - name: fct_customer_lifetime_value
+    description: Customer lifetime value mart. One row per customer with purchase frequency, AOV, tenure, recency, and dual LTV + order-count segmentation. Excludes guest checkouts and all-cancelled customers.
+    columns:
+      - name: customer_id
+        description: Unique customer identifier.
+        data_tests: [unique, not_null]
+      - name: total_revenue
+        description: Sum of net_amount for non-cancelled orders (refunded orders included).
+        data_tests: [not_null]
+      - name: total_orders
+        description: Count of distinct non-cancelled orders.
+        data_tests: [not_null]
+      - name: aov
+        description: Average order value — total_revenue / total_orders. Null if total_orders is 0.
+      - name: tenure_days
+        description: Days from the customer's first order to today.
+        data_tests: [not_null]
+      - name: recency_days
+        description: Days from the customer's most recent order to today.
+        data_tests: [not_null]
+      - name: purchase_freq
+        description: Orders per 30 days — total_orders / (tenure_days / 30). Null for single-day tenure.
+      - name: ltv_segment
+        description: Revenue-based LTV tier. New overrides revenue tiers when total_orders = 1.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['New', 'High', 'Mid', 'Low']
+      - name: customer_segment
+        description: Order-count tier — champion (10+), loyal (5+), potential (2+), new (1), prospect (0).
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['champion', 'loyal', 'potential', 'new', 'prospect']
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_weekly_revenue
+    description: Weekly revenue trends with week-over-week change, excluding cancelled and refunded orders. One row per ISO week.
+    columns:
+      - name: week_start_date
+        description: The Monday start date of the ISO week.
+        data_tests: [unique, not_null]
+      - name: total_revenue
+        description: Sum of net order amounts for the week.
+        data_tests: [not_null]
+      - name: order_count
+        description: Number of distinct orders placed in the week.
+        data_tests: [not_null]
+      - name: customer_count
+        description: Number of distinct customers who placed orders in the week.
+        data_tests: [not_null]
+      - name: avg_order_value
+        description: Average net order value for the week (total_revenue / order_count).
+        data_tests: [not_null]
+      - name: prev_week_revenue
+        description: Total revenue from the previous week (null for the first week).
+      - name: wow_revenue_change_pct
+        description: Week-over-week revenue change as a percentage (null for the first week).
+
+  - name: dim_customer_segments
+    description: RFM customer segmentation. One row per customer with recency/frequency/monetary scores and a named segment. Only includes customers with at least one completed order.
+    columns:
+      - name: customer_id
+        description: Unique customer identifier.
+        data_tests: [unique, not_null]
+      - name: last_order_date
+        description: Date of the customer's most recent non-cancelled order.
+        data_tests: [not_null]
+      - name: recency_days
+        description: Days since the customer's last order as of today.
+        data_tests: [not_null]
+      - name: frequency
+        description: Total number of completed (non-cancelled, non-refunded) orders.
+        data_tests: [not_null]
+      - name: monetary
+        description: Total spend across completed orders.
+        data_tests: [not_null]
+      - name: recency_score
+        description: Recency score 1-5. Score 5 = bought most recently, score 1 = bought least recently.
+        data_tests: [not_null]
+      - name: frequency_score
+        description: Frequency score 1-5. Score 5 = most orders, score 1 = fewest orders.
+        data_tests: [not_null]
+      - name: monetary_score
+        description: Monetary score 1-5. Score 5 = highest spend, score 1 = lowest spend.
+        data_tests: [not_null]
+      - name: rfm_score
+        description: Concatenated score string e.g. "5-4-3" (recency-frequency-monetary).
+        data_tests: [not_null]
+      - name: segment
+        description: Named RFM segment derived from score combination.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['Champions', 'Loyal Customers', 'Potential Loyalists', 'At Risk', 'New Customers', 'Lost', 'Others']
+
+  - name: fct_cohort_retention
+    description: Customer cohort retention analysis. One row per cohort_month and period_number combination. Excludes cancelled and refunded orders.
+    columns:
+      - name: cohort_month
+        description: The first order month of the customer cohort (date truncated to month).
+        data_tests: [not_null]
+      - name: period_number
+        description: Months since the cohort's first order. 0 = first order month, 1 = one month later, etc.
+        data_tests: [not_null]
+      - name: cohort_size
+        description: Total number of distinct customers in the cohort.
+        data_tests: [not_null]
+      - name: retained_customers
+        description: Number of distinct customers from the cohort who placed an order in this period.
+        data_tests: [not_null]
+      - name: retention_rate_pct
+        description: Percentage of cohort customers retained in this period (retained_customers / cohort_size * 100).
+
+  - name: fct_product_performance_scorecard
+    description: Multi-dimensional product performance scorecard. One row per active product (>0 revenue in last 90 days). Ranks each product across revenue (40%), growth (30%), return rate (20%), and cross-sell affinity (10%) using PERCENT_RANK, then assigns a composite score 0-100 and a letter-grade tier (A/B/C/D).
+    columns:
+      - name: product_id
+        description: Unique product identifier.
+        data_tests: [unique, not_null]
+      - name: product_name
+        description: Product display name.
+        data_tests: [not_null]
+      - name: category
+        description: Product category.
+        data_tests: [not_null]
+      - name: total_revenue
+        description: Sum of line totals for non-cancelled, non-refunded orders in the last 90 days.
+        data_tests: [not_null]
+      - name: revenue_rank
+        description: PERCENT_RANK of total_revenue across all active products, scaled 0-100.
+        data_tests: [not_null]
+      - name: revenue_growth_rate
+        description: WoW revenue growth — (last 28d - prior 28d) / prior 28d * 100. Null when prior 28d = 0.
+      - name: growth_rank
+        description: PERCENT_RANK of revenue growth rate. Products with no prior-period revenue receive neutral rank 50.
+        data_tests: [not_null]
+      - name: return_rate_pct
+        description: Percentage of orders returned or cancelled (from fct_product_return_rate). Defaults to 0 if not in return model.
+        data_tests: [not_null]
+      - name: return_rank
+        description: PERCENT_RANK of return_rate_pct scaled 0-100. Inverted in composite score (lower return = better).
+        data_tests: [not_null]
+      - name: affinity_pair_count
+        description: Number of distinct pairs in fct_product_affinity where this product appears as product_a or product_b.
+        data_tests: [not_null]
+      - name: affinity_rank
+        description: PERCENT_RANK of affinity_pair_count scaled 0-100.
+        data_tests: [not_null]
+      - name: composite_score
+        description: Weighted composite score 0-100. Formula — (revenue_rank×0.40)+(growth_rank×0.30)+((100-return_rank)×0.20)+(affinity_rank×0.10).
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: performance_tier
+        description: Letter-grade tier. A>=75, B>=50, C>=25, D<25.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['A', 'B', 'C', 'D']
+
+  - name: fct_daily_new_vs_returning_revenue
+    description: Daily revenue split between new customers (first-ever completed order) and returning customers. One row per order_date + customer_type. Excludes cancelled and refunded orders.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [order_date, customer_type]
+    columns:
+      - name: order_date
+        description: Calendar date of the orders.
+        data_tests: [not_null]
+      - name: customer_type
+        description: Whether the customer was placing their first-ever completed order ('new') or a subsequent order ('returning').
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['new', 'returning']
+      - name: order_count
+        description: Number of distinct orders placed by this customer type on this date.
+        data_tests: [not_null]
+      - name: customer_count
+        description: Number of distinct customers of this type who placed orders on this date.
+        data_tests: [not_null]
+      - name: total_revenue
+        description: Sum of line totals for all valid orders by this customer type on this date.
+        data_tests: [not_null]
+      - name: avg_order_value
+        description: total_revenue / order_count for this customer type and date.
+        data_tests: [not_null]
+      - name: rolling_7d_revenue
+        description: 7-day rolling sum of total_revenue per customer_type (ROWS BETWEEN 6 PRECEDING AND CURRENT ROW). Never null.
+        data_tests: [not_null]
+
+  - name: fct_repeat_purchase_rate
+    description: Daily cohort repeat purchase rate. One row per first_order_date. Tracks the percentage of customers who placed a second order within 7, 30, and 90 days of their first completed order. Excludes cancelled and refunded orders.
+    columns:
+      - name: first_order_date
+        description: The date on which this cohort of customers placed their first ever completed order.
+        data_tests: [unique, not_null]
+      - name: cohort_size
+        description: Number of distinct customers whose first completed order was on this date.
+        data_tests: [not_null]
+      - name: repeat_7d
+        description: Customers in the cohort who placed at least one additional order within 7 days of their first order.
+        data_tests: [not_null]
+      - name: repeat_30d
+        description: Customers in the cohort who placed at least one additional order within 30 days of their first order.
+        data_tests: [not_null]
+      - name: repeat_90d
+        description: Customers in the cohort who placed at least one additional order within 90 days of their first order.
+        data_tests: [not_null]
+      - name: repeat_rate_7d_pct
+        description: repeat_7d / cohort_size * 100. Percentage of cohort who repurchased within 7 days.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: repeat_rate_30d_pct
+        description: repeat_30d / cohort_size * 100. Percentage of cohort who repurchased within 30 days.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: repeat_rate_90d_pct
+        description: repeat_90d / cohort_size * 100. Percentage of cohort who repurchased within 90 days.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+
+  - name: fct_customer_purchase_frequency
+    description: >
+      Measures how often customers buy, broken down by customer and month.
+      One row per customer_id + month. Tracks orders placed, spend, purchase
+      cadence, and cumulative order history to power loyalty and retention decisions.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [customer_id, month]
+    columns:
+      - name: customer_id
+        description: Customer identifier. Composite primary key (part 1). Links to personal data in stg_customers.
+        data_tests:
+          - not_null
+        meta:
+          pii: true
+      - name: month
+        description: First day of the month. Composite primary key (part 2).
+        data_tests:
+          - not_null
+      - name: orders_in_month
+        description: Count of distinct non-cancelled, non-refunded orders placed in this month.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 1000
+      - name: total_spend_in_month
+        description: Sum of net_amount (post-discount) for all qualifying orders in this month.
+        data_tests:
+          - not_null
+      - name: is_active
+        description: Always true — only months with at least one order are included.
+        data_tests:
+          - not_null
+      - name: avg_days_between_orders
+        description: >
+          Customer-level average gap in days between consecutive orders (across all time).
+          Null when the customer has placed only one order ever (no gap to calculate).
+      - name: cumulative_orders
+        description: Running total of orders placed by this customer up to and including this month.
+        data_tests:
+          - not_null
+      - name: dbt_updated_at
+        description: Timestamp when this row was last refreshed by dbt.
+        data_tests:
+          - not_null

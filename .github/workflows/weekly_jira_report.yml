@@ -1,0 +1,54 @@
+name: Weekly Jira Report
+
+on:
+  schedule:
+    - cron: "0 8 * * 1" # Every Monday 08:00 UTC
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Look-back window in days"
+        required: false
+        default: "7"
+
+jobs:
+  generate-report:
+    name: Generate & Publish Weekly Jira Report
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate report and publish to Confluence
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_PROJECT_KEY: ${{ secrets.JIRA_PROJECT_KEY }}
+          CONFLUENCE_BASE_URL: ${{ secrets.CONFLUENCE_BASE_URL }}
+          CONFLUENCE_EMAIL: ${{ secrets.CONFLUENCE_EMAIL }}
+          CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
+          CONFLUENCE_SPACE_KEY: OOP
+          JIRA_DASHBOARD_URL: ${{ secrets.JIRA_DASHBOARD_URL }}
+        run: |
+          python workflow/weekly_report.py \
+            --days ${{ github.event.inputs.days || '7' }} \
+            --output /tmp/weekly_report.md \
+            --publish-confluence
+
+      - name: Write GitHub Actions Summary
+        run: cat /tmp/weekly_report.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-jira-report-${{ github.run_id }}
+          path: /tmp/weekly_report.md
+          retention-days: 30

@@ -1,0 +1,80 @@
+name: PR Review Checklist
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  auto-comment:
+    name: Post Review Checklist
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed file types
+        id: changes
+        run: |
+          CHANGED=$(git diff --name-only origin/main...HEAD)
+          echo "has_dbt=$(echo "$CHANGED" | grep -q 'dbt/' && echo true || echo false)" >> $GITHUB_OUTPUT
+          echo "has_python=$(echo "$CHANGED" | grep -q 'python/' && echo true || echo false)" >> $GITHUB_OUTPUT
+          echo "has_databricks=$(echo "$CHANGED" | grep -q 'databricks/' && echo true || echo false)" >> $GITHUB_OUTPUT
+          echo "has_snowflake=$(echo "$CHANGED" | grep -q 'snowflake/' && echo true || echo false)" >> $GITHUB_OUTPUT
+
+      - name: Post checklist comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const hasDbt        = '${{ steps.changes.outputs.has_dbt }}' === 'true';
+            const hasPython     = '${{ steps.changes.outputs.has_python }}' === 'true';
+            const hasDatabricks = '${{ steps.changes.outputs.has_databricks }}' === 'true';
+            const hasSnowflake  = '${{ steps.changes.outputs.has_snowflake }}' === 'true';
+
+            let body = `## AI-SDLC Auto Review Checklist\n\n`;
+
+            if (hasDbt) {
+              body += `### DBT Changes\n`;
+              body += `- [ ] Models run without errors (\`make dbt-run\`)\n`;
+              body += `- [ ] All tests pass (\`make dbt-test\`)\n`;
+              body += `- [ ] Schema YAML updated with column descriptions + tests\n`;
+              body += `- [ ] Incremental models have correct unique_key\n`;
+              body += `- [ ] \`{{ ref() }}\` used for model dependencies (not hardcoded table names)\n\n`;
+            }
+
+            if (hasPython) {
+              body += `### Python Changes\n`;
+              body += `- [ ] Unit tests added/updated (\`make py-test\`)\n`;
+              body += `- [ ] Type hints on all public functions\n`;
+              body += `- [ ] Using \`python/utils/logger.py\` (not print)\n`;
+              body += `- [ ] No hardcoded credentials\n\n`;
+            }
+
+            if (hasDatabricks) {
+              body += `### Databricks Changes\n`;
+              body += `- [ ] Notebook parameterized with \`dbutils.widgets\`\n`;
+              body += `- [ ] Job YAML updated if new notebook is added\n`;
+              body += `- [ ] Delta table write includes \`mergeSchema\` or \`overwriteSchema\` if schema changed\n\n`;
+            }
+
+            if (hasSnowflake) {
+              body += `### Snowflake DDL Changes\n`;
+              body += `- [ ] All DDL uses \`IF NOT EXISTS\` guards\n`;
+              body += `- [ ] Corresponding grants added in \`snowflake/grants/\`\n`;
+              body += `- [ ] Runbook updated if procedure changed\n\n`;
+            }
+
+            body += `### General\n`;
+            body += `- [ ] Jira ticket linked in PR title \`[DATA-XXX]\`\n`;
+            body += `- [ ] No secrets or credentials in diff\n`;
+            body += `- [ ] CI checks all green\n`;
+
+            github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });
