@@ -27,7 +27,7 @@ from rich.table import Table
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from python.utils.config import get, require  # noqa: E402
+from python.utils.config import get  # noqa: E402
 from python.utils.logger import get_logger  # noqa: E402
 from workflow.confluence_workflow import ConfluenceClient  # noqa: E402
 from workflow.standup_report import StandupClient, _issue_row  # noqa: E402
@@ -99,7 +99,7 @@ def build_report(
     }
 
     lines = [
-        f"# AI-SDLC Weekly Jira Report",
+        "# AI-SDLC Weekly Jira Report",
         f"**Period:** {start_date} to {run_date} | **Project:** {client.project}",
         "",
         f"## Completed (last {days} days) — {len(done)} ticket(s)",

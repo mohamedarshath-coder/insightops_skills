@@ -1,9 +1,11 @@
 name: Pipeline Failure Handler (InsightOps)
 
-# Self-healing pipeline. Two triggers:
-#  1. workflow_run   — CI / nightly dbt run failed in GitHub Actions
+# Self-healing pipeline. Three triggers:
+#  1. workflow_run       — CI / nightly dbt run failed in GitHub Actions
 #  2. repository_dispatch — a Databricks job failed (sent by the
 #     notify_pipeline_failure on-failure task, no AWS infra needed)
+#  3. workflow_dispatch   — fire drill: synthesize a failure for a given model
+#     and run the full heal chain (DET fix, PR, Jira, Slack) for real
 # Either way: analyze dbt artifacts, open an auto-fix PR + Jira bug + Slack alert.
 
 on:
@@ -12,6 +14,19 @@ on:
     types: [completed]
   repository_dispatch:
     types: [databricks-job-failure]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch/ref to heal"
+        required: true
+        default: "main"
+      model:
+        description: "dbt model to mark as failed (drill)"
+        required: true
+      error_message:
+        description: "Error message to embed (optional)"
+        required: false
+        default: ""
 
 permissions:
   actions: read
@@ -21,17 +36,16 @@ permissions:
 
 jobs:
   heal:
-    if: github.event_name == 'repository_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     env:
-      # Databricks dispatches carry their run id in the client payload
-      FAILED_RUN_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.run_id || github.event.workflow_run.id }}
+      FAILED_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || github.event_name == 'repository_dispatch' && github.event.client_payload.run_id || github.run_id }}
     steps:
       - name: Checkout at failed commit
         uses: actions/checkout@v4
         with:
-          # Databricks failures have no associated commit — heal against main
-          ref: ${{ github.event_name == 'repository_dispatch' && 'main' || github.event.workflow_run.head_sha }}
+          # workflow_run -> failing commit; drill -> chosen ref; Databricks -> main
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.ref || 'main' }}
           fetch-depth: 0  # DET engine diffs HEAD~1 via git show
 
       - name: Set up Python
@@ -41,6 +55,25 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Write dummy dbt profiles (parse-only validation)
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          analytics:
+            target: ci
+            outputs:
+              ci:
+                type: snowflake
+                account: dummy.us-east-1
+                user: ci_user
+                password: ci_password
+                role: TRANSFORMER
+                database: ANALYTICS
+                warehouse: TRANSFORM_WH
+                schema: CI_TEST
+                threads: 1
+          EOF
 
       - name: Download dbt artifacts from failed run
         if: github.event_name == 'workflow_run'
@@ -53,15 +86,20 @@ jobs:
           path: dbt/target
           merge-multiple: true
 
-      - name: Regenerate manifest if artifacts missing
+      - name: Regenerate manifest if missing
         if: hashFiles('dbt/target/manifest.json') == ''
         continue-on-error: true
         working-directory: dbt
-        env:
-          DBT_PROFILES_DIR: .
+        run: dbt deps && dbt parse --target ci
+
+      - name: Synthesize failure (drill mode)
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          cp profiles.yml.example profiles.yml || true
-          dbt deps && dbt parse || true
+          python -m insightops.drill \
+            --model "${{ inputs.model }}" \
+            --manifest dbt/target/manifest.json \
+            --out dbt/target/run_results.json \
+            --message "${{ inputs.error_message }}"
 
       - name: Fetch failed job log
         if: github.event_name == 'workflow_run'

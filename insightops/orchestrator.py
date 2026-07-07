@@ -146,23 +146,28 @@ def _open_fix_pr(
     due_date = time.strftime("%Y-%m-%d", time.localtime(time.time() + due_hours * 3600))
 
     jira_key = ""
-    try:
-        jira_key = JiraClient().create_issue(
-            summary=f"[InsightOps] Pipeline failure auto-healed (run {run_id})",
-            description=(
-                f"Run: {run_url}\n"
-                f"Root causes: {', '.join(f.name for f in root_causes)}\n"
-                f"Fixes: {', '.join(f'{x.model_path} ({x.strategy})' for x in fixes)}\n"
-                f"Severity: {severity}"
-            ),
-            project=JIRA_PROJECT_KEY,
-            issue_type="Bug",
-            priority=priority if priority in ("P1", "P2") else None,
-            labels=["insightops", "auto-generated"],
-            due_date=due_date,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"Jira issue creation failed: {exc}")
+    description = (
+        f"Run: {run_url}\n"
+        f"Root causes: {', '.join(f.name for f in root_causes)}\n"
+        f"Fixes: {', '.join(f'{x.model_path} ({x.strategy})' for x in fixes)}\n"
+        f"Severity: {severity} ({priority})"
+    )
+    # Try the P1/P2 scheme first; fall back for instances without those
+    # priority names, then without priority at all.
+    for prio in (priority, "Highest" if priority == "P1" else "High", None):
+        try:
+            jira_key = JiraClient().create_issue(
+                summary=f"[InsightOps] Pipeline failure auto-healed (run {run_id})",
+                description=description,
+                project=JIRA_PROJECT_KEY,
+                issue_type="Bug",
+                priority=prio,
+                labels=["insightops", "auto-generated"],
+                due_date=due_date,
+            )
+            break
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Jira issue creation failed (priority={prio}): {exc}")
 
     branch = f"insightops-fix-{run_id}-{int(time.time())}"
     _git(["checkout", "-b", branch], repo_root)
