@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from typing import Optional
 
 import click
@@ -24,6 +25,17 @@ from python.utils.config import get  # noqa: E402
 from python.utils.logger import get_logger  # noqa: E402
 
 logger = get_logger(__name__)
+
+
+def _severity_style(severity: str, issue_count: int) -> tuple[str, str]:
+    """(emoji, severity bar) for the report header, scaled by issue count."""
+    if severity == "HIGH" and issue_count >= 5:
+        return ":red_circle:", "🔴🔴🔴🔴🔴"
+    if severity == "HIGH":
+        return ":large_orange_circle:", "🟠🟠🟠🟠⬜"
+    if issue_count >= 1:
+        return ":large_yellow_circle:", "🟡🟡🟡⬜⬜"
+    return ":large_green_circle:", "🟢🟢⬜⬜⬜"
 
 
 class SlackClient:
@@ -66,36 +78,73 @@ class SlackClient:
         pr_url: Optional[str] = None,
         jira_key: Optional[str] = None,
         run_url: Optional[str] = None,
+        narrative: Optional[str] = None,
     ) -> None:
-        """Failure alert with per-issue root cause + links to the fix PR/Jira."""
+        """Failure alert with per-issue root cause + links to the fix PR/Jira.
+
+        Each issue dict: model, error_type, root_cause, fix, and optionally
+        priority ("P1"/"P2") and file. ``narrative`` is an optional
+        LLM-generated RCA summary appended as its own section.
+        """
+        emoji, bar = _severity_style(severity, len(issues))
+        now = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
         blocks: list[dict] = [
-            {
-                "type": "header",
-                "text": {
-                    "type": "plain_text",
-                    "text": ":rotating_light: dbt Pipeline Failure Alert",
-                },
-            },
+            {"type": "divider"},
             {
                 "type": "section",
-                "fields": [
-                    {"type": "mrkdwn", "text": f"*Run ID:*\n{run_id}"},
-                    {"type": "mrkdwn", "text": f"*Severity:*\n{severity}"},
-                    {"type": "mrkdwn", "text": f"*Total Issues:*\n{len(issues)}"},
-                ],
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        ":shield: *InsightOps RCA Report*\n"
+                        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+                        f"{emoji}  *Overall Severity:*  `{severity}`   {bar}\n\n"
+                        f":1234:  *Total Issues:*  `{len(issues)}`\n"
+                        f":clock1:  *Analysis Time:*  `{now}`\n"
+                        f":robot_face:  *Engine:*  InsightOps · DET + LLM\n"
+                        f":mag:  *Run ID:*  `{run_id}`"
+                    ),
+                },
             },
+            {"type": "divider"},
         ]
         for i, issue in enumerate(issues, 1):
+            priority = issue.get("priority", "P1" if severity == "HIGH" else "P2")
+            sla = "4 hours" if priority == "P1" else "1 day"
+            title = (
+                f":small_red_triangle:  *Issue {i} of {len(issues)}*   ·   "
+                f"*{priority}*\n"
+                f"▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n\n"
+                f":pushpin:  *`{issue['model']}`* — {issue['error_type']}\n"
+                f":stopwatch:  Fix within *{sla}*"
+            )
+            if issue.get("file"):
+                title += f"\n:file_folder:  *Affected File:*  `{issue['file']}`"
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": title}}
+            )
+            blocks.append(
+                {
+                    "type": "section",
+                    "fields": [
+                        {
+                            "type": "mrkdwn",
+                            "text": f":mag:  *Root Cause:*\n{issue['root_cause']}",
+                        },
+                        {
+                            "type": "mrkdwn",
+                            "text": f":hammer_and_wrench:  *Fix:*\n{issue['fix']}",
+                        },
+                    ],
+                }
+            )
+            blocks.append({"type": "divider"})
+        if narrative:
             blocks.append(
                 {
                     "type": "section",
                     "text": {
                         "type": "mrkdwn",
-                        "text": (
-                            f"*Issue #{i}: `{issue['model']}`* — {issue['error_type']}\n"
-                            f"*Root Cause:* {issue['root_cause']}\n"
-                            f"*Fix:* {issue['fix']}"
-                        ),
+                        "text": f":brain:  *RCA Summary*\n{narrative[:2800]}",
                     },
                 }
             )

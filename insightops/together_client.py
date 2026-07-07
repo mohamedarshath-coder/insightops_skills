@@ -38,6 +38,18 @@ Rules — follow ALL of them:
    Use low if you are not certain your fix addresses the root cause."""
 
 
+RCA_SUMMARY_PROMPT = """You are an RCA (Root Cause Analysis) assistant for a dbt/Snowflake data platform.
+Read the failure details below and write a crisp RCA summary.
+
+Rules:
+- One line per issue: root cause in max 20 words, no filler.
+- Then one line per issue: the concrete fix, max 20 words.
+- No preamble, no repetition. Plain text, numbered lists.
+
+Failures:
+{failures}"""
+
+
 class TogetherClient:
     def __init__(
         self, api_key: Optional[str] = None, model: str = TOGETHER_MODEL
@@ -59,6 +71,26 @@ class TogetherClient:
         )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
+
+    def generate_rca_summary(self, failures: list[DbtFailure]) -> Optional[str]:
+        """Short human-readable RCA narrative for the Slack alert.
+
+        Returns None on any API problem — the alert degrades gracefully."""
+        details = "\n".join(
+            f"- model {f.name} ({f.resource_type}): {f.message[:400]}" for f in failures
+        )
+        try:
+            return self._chat(
+                [
+                    {
+                        "role": "user",
+                        "content": RCA_SUMMARY_PROMPT.format(failures=details),
+                    }
+                ]
+            ).strip()
+        except (requests.RequestException, KeyError) as exc:
+            logger.warning(f"RCA summary generation failed: {exc}")
+            return None
 
     def fix_model(
         self,

@@ -74,6 +74,49 @@ def _severity(failures: list[DbtFailure]) -> str:
     return "HIGH" if any(f.resource_type == "model" for f in failures) else "MEDIUM"
 
 
+def _incident_log(
+    run_id: str,
+    severity: str,
+    root_causes: list[DbtFailure],
+    fixes: list[FixAttempt],
+    escalated: list[tuple[str, str]],
+    pr_url: str = "",
+    jira_key: str = "",
+) -> None:
+    """One structured JSON line per incident — greppable from the decision-log
+    artifact / step summary for dashboards, mirroring InsightOps' CloudWatch log."""
+    import json
+
+    logger.info(
+        json.dumps(
+            {
+                "event": "incident",
+                "run_id": run_id,
+                "severity": severity,
+                "models_affected": [f.name for f in root_causes],
+                "fix_strategies": sorted({f.strategy for f in fixes}),
+                "files_changed": len(fixes),
+                "escalated": [m for m, _ in escalated],
+                "pr": pr_url,
+                "jira": jira_key,
+            }
+        )
+    )
+
+
+def _rca_narrative(failures: list[DbtFailure]) -> Optional[str]:
+    """Optional LLM-written RCA summary; skipped when no Together AI key."""
+    if not get("TOGETHER_API_KEY"):
+        return None
+    try:
+        from insightops.together_client import TogetherClient
+
+        return TogetherClient().generate_rca_summary(failures)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"RCA narrative skipped: {exc}")
+        return None
+
+
 def _git(args: list[str], repo_root: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         ["git"] + args, capture_output=True, text=True, cwd=repo_root
@@ -311,6 +354,7 @@ def _run(
 
     if not fixes:
         logger.info("No auto-fixable failures this run.")
+        _incident_log(run_id, _severity(root_causes), root_causes, [], escalated)
         store.save()
         return
 
@@ -373,9 +417,20 @@ def _run(
             pr_url=pr.html_url,
             jira_key=jira_key or None,
             run_url=run_url,
+            narrative=_rca_narrative(root_causes),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"Slack alert skipped: {exc}")
+
+    _incident_log(
+        run_id,
+        severity,
+        root_causes,
+        validated,
+        escalated,
+        pr_url=pr.html_url,
+        jira_key=jira_key,
+    )
 
     logger.info(f"Self-heal complete: PR #{pr.number}, Jira {jira_key or 'n/a'}")
 
